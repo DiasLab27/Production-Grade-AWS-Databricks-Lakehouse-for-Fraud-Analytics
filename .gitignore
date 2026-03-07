@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.venv/
+.env
+
+# Terraform
+**/.terraform/
+*.tfstate
+*.tfstate.backup
+*.tfplan
+*.tfvars.json
+.terraform.lock.hcl
+override.tf
+override.tf.json
+
+# Databricks Asset Bundles
+databricks/.databricks/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Test coverage
+.coverage
+htmlcov/
+.pytest_cache/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets (NEVER commit these)
+*.pem
+*.key
+secrets/
+credentials/

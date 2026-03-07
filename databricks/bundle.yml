@@ -1,0 +1,42 @@
+bundle:
+  name: lakehouse-platform
+
+variables:
+  catalog_name:
+    description: Unity Catalog name
+    default: lakehouse_catalog
+  schema_prefix:
+    description: Schema prefix for medallion layers
+    default: main
+
+targets:
+  dev:
+    mode: development
+    workspace:
+      host: https://dbc-dev.cloud.databricks.com
+    variables:
+      catalog_name: lakehouse_catalog_dev
+      schema_prefix: dev
+
+  staging:
+    mode: development
+    workspace:
+      host: https://dbc-staging.cloud.databricks.com
+    variables:
+      catalog_name: lakehouse_catalog_staging
+      schema_prefix: staging
+
+  prod:
+    mode: production
+    workspace:
+      host: https://dbc-prod.cloud.databricks.com
+    variables:
+      catalog_name: lakehouse_catalog
+      schema_prefix: main
+
+include:
+  - resources/clusters.yml
+  - resources/pipelines/bronze_pipeline.yml
+  - resources/pipelines/silver_pipeline.yml
+  - resources/pipelines/gold_pipeline.yml
+  - resources/jobs/main_lakehouse_workflow.yml

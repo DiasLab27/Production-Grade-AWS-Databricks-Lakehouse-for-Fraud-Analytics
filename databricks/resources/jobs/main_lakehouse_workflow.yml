@@ -1,0 +1,49 @@
+resources:
+  jobs:
+    main_lakehouse_workflow:
+      name: "[${bundle.target}] Main Lakehouse Orchestration Workflow"
+      description: "Orchestrates Bronze → Silver → Gold medallion pipeline execution"
+
+      email_notifications:
+        on_failure:
+          - data-engineering-alerts@company.com
+        on_success:
+          - data-engineering-team@company.com
+
+      schedule:
+        quartz_cron_expression: "0 0 2 * * ?"
+        timezone_id: "UTC"
+        pause_status: PAUSED
+
+      max_concurrent_runs: 1
+
+      tasks:
+        - task_key: run_bronze
+          description: "Ingest raw transactions from S3 into Bronze Delta table"
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.bronze_pipeline.id}
+          timeout_seconds: 3600
+          retry_on_timeout: false
+
+        - task_key: run_silver
+          description: "Clean and transform Bronze data into Silver Delta table"
+          depends_on:
+            - task_key: run_bronze
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.silver_pipeline.id}
+          timeout_seconds: 3600
+          retry_on_timeout: false
+
+        - task_key: run_gold
+          description: "Aggregate Silver data into Gold business-level summary tables"
+          depends_on:
+            - task_key: run_silver
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.gold_pipeline.id}
+          timeout_seconds: 3600
+          retry_on_timeout: false
+
+      tags:
+        Project: lakehouse-platform
+        Environment: ${bundle.target}
+        ManagedBy: databricks-asset-bundles

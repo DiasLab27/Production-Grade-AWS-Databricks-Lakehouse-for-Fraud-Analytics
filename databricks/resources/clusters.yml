@@ -1,0 +1,20 @@
+resources:
+  clusters:
+    main_cluster:
+      cluster_name: lakehouse-main-cluster
+      spark_version: "14.3.x-scala2.12"
+      node_type_id: "i3.xlarge"
+      num_workers: 2
+      autotermination_minutes: 30
+      spark_conf:
+        spark.databricks.delta.preview.enabled: "true"
+        spark.databricks.delta.schema.autoMerge.enabled: "true"
+      aws_attributes:
+        instance_profile_arn: ${var.instance_profile_arn}
+        availability: SPOT_WITH_FALLBACK
+        first_on_demand: 1
+        spot_bid_price_percent: 100
+      custom_tags:
+        Project: lakehouse-platform
+        Environment: ${bundle.target}
+        ManagedBy: databricks-asset-bundles

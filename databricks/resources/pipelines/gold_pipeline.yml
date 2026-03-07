@@ -1,0 +1,25 @@
+resources:
+  pipelines:
+    gold_pipeline:
+      name: "[${bundle.target}] Gold Aggregation Pipeline"
+      libraries:
+        - notebook:
+            path: ../../src/gold/aggregate.py
+      target: gold_${var.schema_prefix}
+      catalog: ${var.catalog_name}
+      clusters:
+        - label: default
+          num_workers: 2
+          node_type_id: "i3.xlarge"
+          aws_attributes:
+            instance_profile_arn: ${var.instance_profile_arn}
+      configuration:
+        catalog_name: ${var.catalog_name}
+        silver_schema: silver_${var.schema_prefix}
+        gold_schema: gold_${var.schema_prefix}
+        pipeline_layer: gold
+      edition: ADVANCED
+      continuous: false
+      development: ${bundle.target != 'prod'}
+      channel: CURRENT
+      photon: false

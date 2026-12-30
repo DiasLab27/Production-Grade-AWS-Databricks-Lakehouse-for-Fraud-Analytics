@@ -19,6 +19,17 @@ from pyspark.sql.window import Window
 CATALOG       = spark.conf.get("catalog_name",  "lakehouse_catalog")
 SILVER_SCHEMA = spark.conf.get("silver_schema", "silver_main")
 
+# Secret key of the card token, read from a secret scope (see gold_pipeline.yml).
+# No default: without a key, a hashed card number can be guessed by trying all numbers.
+CARD_TOKEN_KEY = spark.conf.get("card_token_key")
+if len(CARD_TOKEN_KEY) < 32:
+    raise ValueError("card_token_key must have at least 32 characters")
+
+
+def card_token(card_number):
+    """Stable identifier of a card. Same card, same token; no way back without the key."""
+    return F.sha2(F.concat(F.lit(CARD_TOKEN_KEY), F.lit(":"), card_number), 256)
+
 
 # ---------------------------------------------------------------------------
 # Shared source snapshot
@@ -91,7 +102,7 @@ def daily_fraud_summary():
         "pipelines.autoOptimize.managed": "true",
     },
 )
-@dlt.expect("non_null_cc_num", "cc_num IS NOT NULL")
+@dlt.expect("non_null_card_token", "card_token IS NOT NULL")
 def cardholder_360():
     silver = dlt.read("silver_transactions_source")
 
@@ -113,8 +124,9 @@ def cardholder_360():
         .agg(F.count("trans_num").alias("cat_count"))
         .withColumn(
             "rank",
-            F.rank().over(
-                Window.partitionBy("cc_num").orderBy(F.col("cat_count").desc())
+            # row_number, not rank: a tie must not create two rows for one cardholder
+            F.row_number().over(
+                Window.partitionBy("cc_num").orderBy(F.col("cat_count").desc(), "category")
             ),
         )
         .where("rank = 1")
@@ -123,6 +135,9 @@ def cardholder_360():
 
     return (
         base.join(fav_category, on="cc_num", how="left")
+        # The card number never reaches Gold.
+        .withColumn("card_token", card_token(F.col("cc_num")))
+        .drop("cc_num")
         .withColumn(
             "fraud_rate_pct",
             F.round(F.col("fraud_count") / F.col("total_transactions") * 100, 2),

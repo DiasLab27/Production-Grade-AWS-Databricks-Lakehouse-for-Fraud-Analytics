@@ -1,0 +1,50 @@
+# Dev, then staging, then production. Each step runs the pipelines and the data quality gate
+# before the next one can start.
+#
+# Set up once in the repository settings:
+#   - variable     DEPLOY_ENABLED = true
+#   - environments dev, staging, prod, with required reviewers on staging and prod, and for each:
+#       DATABRICKS_CLIENT_ID         service principal that deploys
+#       DATABRICKS_SQL_WAREHOUSE_ID  warehouse used by the tests
+#   - in Databricks, a federation policy that trusts this repository and environment.
+# No Databricks token or password is stored in GitHub.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  dev:
+    if: >-
+      vars.DEPLOY_ENABLED == 'true'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+    uses: ./.github/workflows/deploy-target.yml
+    with:
+      target: dev
+      revision: ${{ github.event.workflow_run.head_sha }}
+
+  staging:
+    needs: dev
+    uses: ./.github/workflows/deploy-target.yml
+    with:
+      target: staging
+      revision: ${{ github.event.workflow_run.head_sha }}
+
+  prod:
+    needs: staging
+    uses: ./.github/workflows/deploy-target.yml
+    with:
+      target: prod
+      revision: ${{ github.event.workflow_run.head_sha }}

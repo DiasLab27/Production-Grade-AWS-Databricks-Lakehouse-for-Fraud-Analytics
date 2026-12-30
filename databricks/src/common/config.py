@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Dict, Optional
 
 
 @dataclass
@@ -18,11 +17,11 @@ class PipelineConfig:
     silver_schema: str
     gold_schema: str
     pipeline_layer: str
-    checkpoint_base_path: Optional[str] = None
-    extra: Dict[str, str] = field(default_factory=dict)
+    checkpoint_base_path: str | None = None
+    extra: dict[str, str] = field(default_factory=dict)
 
     @classmethod
-    def from_spark_conf(cls, spark) -> "PipelineConfig":
+    def from_spark_conf(cls, spark) -> PipelineConfig:
         """Resolve config values from Spark / DLT runtime conf."""
         conf = spark.conf
 

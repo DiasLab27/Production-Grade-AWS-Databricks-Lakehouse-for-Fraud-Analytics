@@ -1,31 +1,24 @@
 -- =============================================================================
--- Unity Catalog Setup Script
--- Run once per environment by an account admin.
+-- Unity Catalog setup
+-- Terraform creates the catalog, the medallion schemas, the storage credential and
+-- the external locations. This script adds what belongs to the data team.
+-- Apply with: make governance-setup ENV=dev
 -- =============================================================================
 
--- 1. Create the catalog (Terraform typically handles this, but included for
---    manual bootstrapping or CI validation)
-CREATE CATALOG IF NOT EXISTS lakehouse_catalog
-  COMMENT 'Central catalog for the AWS Databricks Lakehouse Platform';
+CREATE SCHEMA IF NOT EXISTS ${catalog_name}.audit
+  COMMENT 'Audit tables: pipeline run history and data quality metrics';
 
-USE CATALOG lakehouse_catalog;
+COMMENT ON SCHEMA ${catalog_name}.bronze_${schema_prefix} IS
+  'Bronze layer: raw credit card transactions ingested from S3 with Auto Loader';
 
--- 2. Medallion layer schemas
-CREATE SCHEMA IF NOT EXISTS bronze_main
-  COMMENT 'Bronze layer: raw credit card transactions ingested from S3 – no transformations';
+COMMENT ON SCHEMA ${catalog_name}.silver_${schema_prefix} IS
+  'Silver layer: cleansed, deduplicated and enriched credit card transactions';
 
-CREATE SCHEMA IF NOT EXISTS silver_main
-  COMMENT 'Silver layer: cleansed, deduplicated, enriched credit card transactions (age, distance_km, cardholder_name, is_fraud_flag)';
+COMMENT ON SCHEMA ${catalog_name}.gold_${schema_prefix} IS
+  'Gold layer: daily_fraud_summary, cardholder_360, merchant_performance. No card number, no name';
 
-CREATE SCHEMA IF NOT EXISTS gold_main
-  COMMENT 'Gold layer: daily_fraud_summary, cardholder_360, merchant_performance – no raw PII';
-
--- 3. Audit / system schema
-CREATE SCHEMA IF NOT EXISTS audit
-  COMMENT 'Audit tables: DLT event logs, pipeline run history, data quality metrics';
-
--- 4. Audit table – DLT Data Quality metrics
-CREATE TABLE IF NOT EXISTS audit.dlt_data_quality_metrics (
+-- Data quality results per run
+CREATE TABLE IF NOT EXISTS ${catalog_name}.audit.dlt_data_quality_metrics (
     pipeline_name   STRING    NOT NULL,
     pipeline_layer  STRING    NOT NULL COMMENT 'bronze | silver | gold',
     table_name      STRING    NOT NULL,
@@ -37,12 +30,5 @@ CREATE TABLE IF NOT EXISTS audit.dlt_data_quality_metrics (
     run_ts          TIMESTAMP NOT NULL
 )
 USING DELTA
-COMMENT 'Aggregated DLT expectation results per pipeline run'
+COMMENT 'Aggregated expectation results per pipeline run'
 PARTITIONED BY (run_date);
-
--- 5. External location for Bronze S3 raw data
--- (The storage credential must be created first via Terraform / the UI)
-CREATE EXTERNAL LOCATION IF NOT EXISTS bronze_s3_location
-  URL 's3://lakehouse-bronze-dev/raw/'
-  WITH (STORAGE CREDENTIAL lakehouse_uc_access)
-  COMMENT 'External location pointing to the Bronze S3 bucket raw data';

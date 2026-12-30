@@ -3,23 +3,22 @@ resources:
     gold_pipeline:
       name: "[${bundle.target}] Gold Aggregation Pipeline"
       libraries:
-        - notebook:
+        - file:
             path: ../../src/gold/aggregate.py
-      target: gold_${var.schema_prefix}
+      schema: gold_${var.schema_prefix}
       catalog: ${var.catalog_name}
       clusters:
         - label: default
           num_workers: 2
           node_type_id: "i3.xlarge"
-          aws_attributes:
-            instance_profile_arn: ${var.instance_profile_arn}
       configuration:
         catalog_name: ${var.catalog_name}
         silver_schema: silver_${var.schema_prefix}
         gold_schema: gold_${var.schema_prefix}
         pipeline_layer: gold
+        # Read from the secret scope at start-up, never stored in the bundle
+        card_token_key: "{{secrets/${var.secret_scope}/card-token-key}}"
       edition: ADVANCED
       continuous: false
-      development: ${bundle.target != 'prod'}
       channel: CURRENT
       photon: false

@@ -6,7 +6,6 @@ Run with: pytest tests/unit/test_silver.py -v
 import math
 
 import pytest
-from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import (
     BooleanType,
@@ -17,16 +16,6 @@ from pyspark.sql.types import (
     StructField,
     StructType,
 )
-
-
-@pytest.fixture(scope="session")
-def spark():
-    return (
-        SparkSession.builder.master("local[2]")
-        .appName("aws-silver-unit-tests")
-        .config("spark.sql.shuffle.partitions", "2")
-        .getOrCreate()
-    )
 
 
 @pytest.fixture

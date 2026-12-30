@@ -1,6 +1,6 @@
 [build-system]
 requires = ["setuptools>=68", "wheel"]
-build-backend = "setuptools.backends.legacy:build"
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "aws-databricks-lakehouse-platform"
@@ -11,9 +11,12 @@ authors = [{ name = "Data Engineering Team" }]
 
 dependencies = [
     "databricks-sdk>=0.20.0",
-    "pyspark>=3.5.0",
+    "pyspark>=3.5.0,<4",
     "delta-spark>=3.0.0",
 ]
+
+[tool.setuptools]
+packages = []
 
 [project.optional-dependencies]
 dev = [
@@ -23,10 +26,12 @@ dev = [
     "ruff>=0.3.0",
     "mypy>=1.8.0",
     "pre-commit>=3.6.0",
+    "pyyaml>=6.0",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests/helpers", "databricks/src"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
@@ -36,10 +41,13 @@ timeout = 120
 [tool.ruff]
 line-length = 110
 target-version = "py310"
+builtins = ["spark"]  # provided by the Databricks runtime
+
+[tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 ignore = ["E501"]
 
-[tool.ruff.isort]
+[tool.ruff.lint.isort]
 known-first-party = ["src"]
 
 [tool.mypy]

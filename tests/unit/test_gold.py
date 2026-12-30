@@ -3,10 +3,9 @@ Unit tests for Gold layer aggregation logic – credit card fraud analytics.
 
 Run with: pytest tests/unit/test_gold.py -v
 """
-import pytest
 from datetime import date
 
-from pyspark.sql import SparkSession
+import pytest
 from pyspark.sql import functions as F
 from pyspark.sql.types import (
     BooleanType,
@@ -17,16 +16,6 @@ from pyspark.sql.types import (
     StructField,
     StructType,
 )
-
-
-@pytest.fixture(scope="session")
-def spark():
-    return (
-        SparkSession.builder.master("local[2]")
-        .appName("aws-gold-unit-tests")
-        .config("spark.sql.shuffle.partitions", "2")
-        .getOrCreate()
-    )
 
 
 @pytest.fixture
@@ -102,7 +91,7 @@ def compute_cardholder_360(df):
         .agg(F.count("trans_num").alias("cat_count"))
         .withColumn(
             "rank",
-            F.rank().over(Window.partitionBy("cc_num").orderBy(F.col("cat_count").desc())),
+            F.row_number().over(Window.partitionBy("cc_num").orderBy(F.col("cat_count").desc(), "category")),
         )
         .where("rank = 1")
         .select("cc_num", F.col("category").alias("favourite_category"))

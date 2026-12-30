@@ -1,10 +1,10 @@
 """
 Bronze Layer – Raw Ingestion Pipeline (Delta Live Tables)
 
-Reads raw credit card transaction CSV files from S3 and writes them as-is
-into a Delta managed table inside Unity Catalog.  DLT Expectations act as
-the first Data Quality gate: records that violate a constraint are quarantined
-into a dead-letter table rather than silently dropped.
+Uses Databricks Auto Loader (cloudFiles) to load only the new credit card
+transaction CSV files from S3 into streaming tables in Unity Catalog.  The
+tables are append-only, so the Silver pipeline can follow them as a stream.
+Records that break a blocking rule go to a quarantine table with the reason.
 
 Source: credit_card_transactions.csv (1.3M rows, 24 columns)
   Key fields: trans_num (PK), cc_num (cardholder PII), amt, is_fraud flag,
@@ -67,12 +67,29 @@ _VALID_CATEGORIES = (
 )
 
 
+# Blocking rules: a row that breaks one of them goes to quarantine, with the rule names.
+# Each expression must be true or false, never NULL.
+BLOCKING_RULES = {
+    "valid_trans_num": "trans_num IS NOT NULL",
+    "valid_cc_num":    "cc_num IS NOT NULL",
+    "positive_amount": "amt IS NOT NULL AND amt > 0",
+    "valid_timestamp": "try_to_timestamp(trans_date_trans_time, 'yyyy-MM-dd HH:mm:ss') IS NOT NULL",
+}
+
+# Warning rules: the row continues, the violation is counted in the event log.
+WARNING_RULES = {
+    "valid_is_fraud": "is_fraud IN (0, 1)",
+    "valid_gender":   "gender IN ('M', 'F')",
+    "valid_category": f"category IN ({_VALID_CATEGORIES})",
+}
+
+
 # ---------------------------------------------------------------------------
-# Step 1 – Raw source table (append-only, no expectations)
+# Step 1 – Auto Loader streaming source (raw, no expectations)
 # ---------------------------------------------------------------------------
 @dlt.table(
     name="raw_transactions",
-    comment="Raw credit card transactions ingested directly from S3 – no transformations applied.",
+    comment="Raw credit card transactions ingested from S3 via Auto Loader – no transformations applied.",
     table_properties={
         "quality": "bronze",
         "pipelines.autoOptimize.managed": "true",
@@ -82,15 +99,20 @@ _VALID_CATEGORIES = (
 )
 def raw_transactions():
     return (
-        spark.read.format("csv")
-        .schema(RAW_SCHEMA)
+        spark.readStream.format("cloudFiles")
+        # The pipeline manages the schema location and the checkpoint.
+        .option("cloudFiles.format", "csv")
+        .option("cloudFiles.includeExistingFiles", "true")
         .option("header", "true")
-        .option("multiline", "false")
-        .option("mode", "PERMISSIVE")
-        .option("badRecordsPath", f"{S3_SOURCE_PATH}/_bad_records/")
+        .option("multiLine", "false")
+        # With an explicit schema, the rescue column must be requested by name.
+        .option("rescuedDataColumn", "_rescued_data")
+        .schema(RAW_SCHEMA)
         .load(S3_SOURCE_PATH)
         .withColumn("_ingest_ts", F.current_timestamp())
-        .withColumn("_source_file", F.input_file_name())
+        .withColumn("_source_file", F.col("_metadata.file_path"))
+        # Used by Silver to decide which version of a transaction is the latest.
+        .withColumn("_source_file_ts", F.col("_metadata.file_modification_time"))
         .withColumn("year", F.year(F.current_date()))
         .withColumn("month", F.month(F.current_date()))
         # Drop the pandas row-index column (no analytical value)
@@ -99,7 +121,7 @@ def raw_transactions():
 
 
 # ---------------------------------------------------------------------------
-# Step 2 – Validated Bronze table (DLT Expectations = Data Quality circuit breakers)
+# Step 2 – Validated Bronze table (DLT Expectations = Data Quality gate)
 # ---------------------------------------------------------------------------
 @dlt.table(
     name="bronze_transactions",
@@ -110,21 +132,14 @@ def raw_transactions():
         "quality": "bronze",
         "pipelines.autoOptimize.managed": "true",
         "delta.autoOptimize.optimizeWrite": "true",
+        "delta.autoOptimize.autoCompact": "true",
     },
 )
-@dlt.expect_or_drop("valid_trans_num", "trans_num IS NOT NULL")
-@dlt.expect_or_drop("valid_cc_num",    "cc_num IS NOT NULL")
-@dlt.expect("non_negative_amount",     "amt >= 0")
-@dlt.expect("valid_is_fraud",          "is_fraud IN (0, 1)")
-@dlt.expect("valid_gender",            "gender IN ('M', 'F')")
-@dlt.expect("valid_category",          f"category IN ({_VALID_CATEGORIES})")
+@dlt.expect_all_or_drop(BLOCKING_RULES)
+@dlt.expect_all(WARNING_RULES)
 def bronze_transactions():
     return (
-        dlt.read("raw_transactions")
-        .withColumn(
-            "amt",
-            F.when(F.col("amt").isNull(), F.lit(0.0)).otherwise(F.col("amt")),
-        )
+        dlt.read_stream("raw_transactions")
         .withColumn("category", F.lower(F.trim(F.col("category"))))
         .withColumn("state",    F.upper(F.trim(F.col("state"))))
         .withColumn("gender",   F.upper(F.trim(F.col("gender"))))
@@ -133,18 +148,21 @@ def bronze_transactions():
 
 
 # ---------------------------------------------------------------------------
-# Step 3 – Dead-letter / quarantine table for records failing hard constraints
+# Step 3 – Quarantine table: every row dropped by step 2, with the reason
 # ---------------------------------------------------------------------------
 @dlt.table(
     name="bronze_transactions_quarantine",
-    comment="Records with missing primary keys (trans_num or cc_num) quarantined "
+    comment="Records that break at least one blocking rule, stored with the rule names "
     "for manual review or reprocessing.",
     table_properties={"quality": "quarantine"},
 )
 def bronze_transactions_quarantine():
+    broken_rules = [
+        F.when(~F.expr(rule), F.lit(name)) for name, rule in BLOCKING_RULES.items()
+    ]
     return (
-        dlt.read("raw_transactions")
-        .where("trans_num IS NULL OR cc_num IS NULL")
-        .withColumn("_quarantine_reason", F.lit("missing_primary_key"))
+        dlt.read_stream("raw_transactions")
+        .withColumn("_quarantine_reason", F.concat_ws(", ", *broken_rules))
+        .where("_quarantine_reason <> ''")
         .withColumn("_quarantine_ts", F.current_timestamp())
     )

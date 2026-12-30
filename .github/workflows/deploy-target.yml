@@ -1,0 +1,42 @@
+name: Deploy one target
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+      revision:
+        type: string
+        required: true
+
+jobs:
+  deploy:
+    name: ${{ inputs.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment: ${{ inputs.target }}
+    env:
+      DATABRICKS_AUTH_TYPE: github-oidc
+      DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_SQL_WAREHOUSE_ID: ${{ vars.DATABRICKS_SQL_WAREHOUSE_ID }}
+      TARGET: ${{ inputs.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision }}
+      - uses: databricks/setup-cli@v1.27.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -e ".[dev]"
+      - run: databricks bundle validate -t "$TARGET"
+        working-directory: databricks
+      - run: databricks bundle deploy -t "$TARGET"
+        working-directory: databricks
+      # Production is deployed, not run: its schedule decides.
+      - if: inputs.target != 'prod'
+        run: databricks bundle run main_lakehouse_workflow -t "$TARGET"
+        working-directory: databricks
+      - if: inputs.target != 'prod'
+        run: scripts/live_tests.sh "$TARGET"

@@ -23,18 +23,18 @@ A card issuer receives a transaction file every day. Fraud, risk and business te
 
 ![Platform architecture: a daily card transaction file lands in Amazon S3, flows through Bronze, Silver and Gold pipelines on Databricks, and serves four user groups under Unity Catalog](docs/diagrams/platform-architecture.png)
 
-**In plain words.** The original file is kept. Every row is checked: a row without a transaction ID or a card number goes to quarantine. Good rows are cleaned, enriched and deduplicated, and part of the personal data is removed. Then three tables answer the business questions. Each team sees only what its role allows.
+**In plain words.** The original file is kept. Every row is checked: a row without an ID, a card number, a valid amount or a valid date goes to quarantine. Good rows are cleaned, enriched and deduplicated, and part of the personal data is removed. Then three tables answer the business questions. Each team sees only what its role allows.
 
 **For a technical reader**
 
 | Part | Responsibility |
 |---|---|
 | Amazon S3 | One bucket per layer, versioned, encrypted, public access blocked |
-| Spark batch read | Reads the CSV folder with an explicit schema, adds load time and source file |
-| Bronze pipeline | Two blocking checks, four warnings, quarantine table |
+| Auto Loader | Loads only new files, keeps unexpected columns in a rescue column |
+| Bronze pipeline | Four blocking checks, three warnings, quarantine table with the reason |
 | Silver pipeline | Dates, age, customer to merchant distance, `APPLY CHANGES` on the transaction ID |
 | Gold pipeline | `daily_fraud_summary`, `cardholder_360`, `merchant_performance` |
-| Unity Catalog | Four groups, masks on card number and name, audit schema |
+| Unity Catalog | Four groups, masks on card number and name in Silver, audit schema |
 | Terraform and bundles | Terraform for the foundations, bundles for pipelines and jobs |
 
 The code uses the names Delta Live Tables, Databricks Asset Bundles and `APPLY CHANGES`. Databricks now calls them Lakeflow Spark Declarative Pipelines, Declarative Automation Bundles and Auto CDC.
@@ -43,7 +43,7 @@ The code uses the names Delta Live Tables, Databricks Asset Bundles and `APPLY C
 
 ![One example transaction followed through five steps: received, checked in Bronze, enriched in Silver, deduplicated, measured in Gold, with a table of who can read which data](docs/diagrams/transaction-journey.png)
 
-The birth date becomes an age. The street and ZIP code disappear. The card number stays in the tables, because it identifies the cardholder, and is masked for everyone except data engineers.
+The birth date becomes an age. The street and ZIP code disappear. The card number stays in Silver, masked for everyone except data engineers. In Gold, a token replaces it: the same card always gives the same token, and nobody can go back to the number without the key.
 
 ## 3. Why these choices
 
@@ -52,7 +52,7 @@ The birth date becomes an age. The street and ZIP code disappear. The card numbe
 | Choice | Why | Limit and proof needed |
 |---|---|---|
 | Three separate pipelines | Each layer can be sized, restarted and changed alone | Fixed at two workers today. Autoscaling needs a load test |
-| Batch read of the folder | Simple, and enough for one file a day | Every run reads all files again. When history grows, switch to incremental loading |
+| Auto Loader | Work follows the new files, not the full history | Directory listing suits one file a day. For very many files, use file notifications |
 | Distance computed with native Spark functions | No Python function called row by row | Compare on a larger volume |
 | Tables partitioned by date | Queries on recent days read less data | At this volume, small partitions may cost more than they save. Liquid Clustering is to be compared |
 
@@ -62,10 +62,10 @@ The birth date becomes an age. The street and ZIP code disappear. The card numbe
 
 | Choice | Why | Limit and proof needed |
 |---|---|---|
-| Quarantine with a reason | A rejected row can be explained and corrected | Covers missing keys only. Rejected amounts are not stored there yet |
-| One row per transaction ID | A repeated row is not counted twice | The transaction time decides which row wins. A correction with the same time needs a load version |
+| Quarantine with a reason | A rejected row can be explained and corrected | Rejected rows need an owner who reviews them |
+| One row per transaction ID | A repeated row is not counted twice, and a correction in a later file replaces the first version | An old file sent again counts as the most recent |
 | Gold recomputed in full | A correction in Silver reaches every indicator | Cost grows with history |
-| Each layer waits for the previous one | No indicator computed on a failed load | Automatic retries are not configured yet |
+| Each layer waits for the previous one | No indicator computed on a failed load. Two retries, five minutes apart | Alert addresses are placeholders |
 | Versioned buckets | A deleted or replaced file can be recovered | Recovery time must be tested |
 
 ### Cost
@@ -85,6 +85,7 @@ No cost is given, because none was measured. These are the levers present in the
 |---|---|
 | Explicit schema | No time spent guessing types, and a stable contract |
 | Automatic file optimisation in Delta | Fewer small files, faster reads |
+| Incremental Bronze and Silver | Only new rows are processed |
 | Indicators computed once in Gold | Dashboards do not repeat heavy calculations |
 
 ### Security and personal data
@@ -92,7 +93,9 @@ No cost is given, because none was measured. These are the levers present in the
 | Choice | Why | Limit and proof needed |
 |---|---|---|
 | Five personal fields dropped in Silver | Data that is absent cannot leak | Bronze and raw files still hold them, with restricted access |
-| Masks applied by the catalogue | The rule follows the table, not the dashboard | The card number is still stored. Replacing it with a token would be stronger |
+| Token instead of the card number in Gold | The widest audience never has access to a table that holds the number | The key must be saved. A new key gives new tokens |
+| Masks applied by the catalogue in Silver | The rule follows the table, not the dashboard | The pipeline identity must be in the engineers group, or it reads masked numbers |
+| No password in delivery | Short-lived identities cannot be stolen from the settings | Trust rules to be created in each environment |
 | Access by group | Rights follow the role | To be tested with real users of each group |
 
 ## 4. What I considered and did not choose
@@ -102,7 +105,7 @@ No cost is given, because none was measured. These are the levers present in the
 | Hand-written Spark jobs | Checks, dependencies and restarts must be built by hand | Very specific processing that declarative pipelines do not support |
 | Always-on streaming | One file a day does not justify permanent compute | Events that arrive all day and decisions in minutes |
 | Full history of each transaction (SCD Type 2) | Reports need the correct state, not each version | An audit that must show every change |
-| Auto Loader | The batch read was kept simple. The [Azure version](https://github.com/DiasLab27/Enterprise-Azure-Databricks-Lakehouse-with-Auto-Loader-and-Medallion-Architecture) uses it | As soon as history grows. It is the first extension below |
+| Plain batch read of the folder | Reads all files at each run, and a table that is rewritten cannot feed Silver as a stream | A small folder that is fully replaced each time |
 
 Full reasoning: [decision records](docs/decisions.md)
 
@@ -110,11 +113,10 @@ Full reasoning: [decision records](docs/decisions.md)
 
 | Extension | What it adds | Condition |
 |---|---|---|
-| Auto Loader for Bronze | Loads only new files and gives Silver a stream it can follow safely | First step, before any regular schedule |
-| Automated delivery | Tests and deployment on each change, as in the Azure version | A Git platform and short-lived credentials |
+| File notifications | No folder listing | A large number of files |
 | Fraud model | A score for each transaction, trained on Silver and tracked in MLflow | Enough recent labelled fraud, and a team that acts on the score |
 | Streaming path | Alerts in minutes | A clear use for the alert and an on-call team |
-| Card number replaced by a token | Less sensitive data in the lakehouse | A token service and its access policy |
+| External token service | The card number leaves Silver too | A service to operate and its access policy |
 | Serverless compute | No cluster to size | Cost and features compared on the same workload |
 
 ## 6. Honest status
@@ -122,22 +124,20 @@ Full reasoning: [decision records](docs/decisions.md)
 | Question | Answer |
 |---|---|
 | Is it running? | No evidence of a run is stored in the repository. Workspace addresses are placeholders and the schedule is paused |
-| Is it tested? | Unit, integration and data quality tests are written. No test result is stored in the repository |
+| Is it tested? | Offline, yes: the real pipeline files run on local Spark, and Terraform has its own tests. Run `make lint`, `make test-unit` and `make infra-test`. Not yet on a workspace |
 | Can it go to production? | **Not yet.** The points below come first |
 
 **Known limits, in order of priority**
 
 | Point | Next step |
 |---|---|
-| Bronze is rebuilt at each run, while Silver reads it as a stream. The second run is likely to fail | Make Bronze incremental with Auto Loader |
-| Several Terraform variable files use a one-line syntax that Terraform rejects | Rewrite these blocks, then validate and plan on Dev |
-| Some names differ between Terraform, bundle and SQL scripts, for example schemas and the external location | One naming rule, checked before each deployment |
-| Delivery is started by hand with a Makefile | Add an automated pipeline |
-| The role used by Databricks to create machines is too broad | Use the minimal policy |
-| Gold `cardholder_360` contains the card number, masked on read | Replace it with a token |
+| Never run on a real workspace: the last checks need one | Deploy to Dev, run twice, and compare the row counts |
+| Capacity and cost are unknown | Measure one month of history, then size the clusters |
+| The erasure procedure covers Silver and Gold, not the Bronze tables | Extend it to Bronze and quarantine, then test it with one card |
+| Workspace addresses, alert addresses and cloud identifiers are placeholders | Fill them in for each environment |
 
 ## Go deeper
 
-[Data flow](docs/data_flow.md) · [Decisions](docs/decisions.md) · [Data classification](governance/data_classification.md) · [Access rules](governance/grants.sql) · [Same project on Azure](https://github.com/DiasLab27/Enterprise-Azure-Databricks-Lakehouse-with-Auto-Loader-and-Medallion-Architecture)
+[Data flow](docs/data_flow.md) · [Decisions](docs/decisions.md) · [Data classification](governance/data_classification.md) · [Access rules](governance/grants.sql) · [Infrastructure](infrastructure/README.md) · [Same project on Azure](https://github.com/DiasLab27/Enterprise-Azure-Databricks-Lakehouse-with-Auto-Loader-and-Medallion-Architecture)
 
 Product names and logos belong to their owners and are used only to identify the technologies.

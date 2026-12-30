@@ -2,7 +2,7 @@
 
 **How can a raw file of card transactions become fraud indicators that a business team can trust, without exposing personal data?**
 
-A daily file goes through three controlled layers, **Bronze**, **Silver** and **Gold**, built with Amazon S3, Databricks, Unity Catalog and Terraform.
+A daily file goes through three controlled layers, **Bronze**, **Silver** and **Gold**, built with Amazon S3, Auto Loader, Databricks, Unity Catalog and Terraform.
 
 > Portfolio project on a public dataset. The code can be read and reviewed. The repository holds no evidence of a deployed run.
 
@@ -30,7 +30,7 @@ Use the Kaggle download as the raw input source.
 
 At a high level, both implementations ingest raw transaction files, apply data quality controls, standardize and enrich the data, then publish analytics-ready fraud and performance datasets.
 
-- **Bronze** captures raw credit card transaction records with schema enforcement, audit columns, and quarantine handling for bad primary keys.
+- **Bronze** captures raw credit card transaction records with schema enforcement, audit columns, and quarantine handling for unusable rows, with the reason.
 - **Silver** applies business-ready transformation logic such as timestamp parsing, PII reduction, deduplication with **SCD Type 1**, fraud labeling, cardholder enrichment, and geographic distance calculation between customer and merchant.
 - **Gold** produces curated analytical outputs including:
   - `daily_fraud_summary`
@@ -43,7 +43,7 @@ These Gold datasets are designed for downstream BI, fraud analytics, risk monito
 
 The two repositories implement the same lakehouse pattern with cloud-native differences:
 
-- **AWS** uses **S3**, **IAM**, **Terraform**, **Unity Catalog**, and Databricks workflows with batch CSV ingestion.
+- **AWS** uses **S3**, **IAM**, **Terraform**, **Unity Catalog**, **Auto Loader**, **GitHub Actions** and Databricks workflows.
 - **Azure** uses **ADLS Gen2**, **Azure RBAC**, **Azure DevOps**, **Terraform**, **Unity Catalog**, and **Auto Loader** for incremental CSV ingestion.
 
 This shows the ability to design consistent data platforms across clouds while adapting to each provider's identity model, storage primitives, CI/CD tooling, and security patterns.
@@ -57,7 +57,7 @@ This repo is intentionally broader than ETL code. It demonstrates:
 - **Data quality engineering** with DLT expectations, quarantine patterns, and test coverage
 - **Governance and security** with **Unity Catalog**, RBAC, column masking, and data classification for PCI-DSS / GDPR / CCPA-sensitive fields
 - **Infrastructure as Code** with reusable **Terraform** modules for cloud resources and workspace provisioning
-- **Software engineering discipline** through versioned deployment definitions, tests, documentation, and architecture decisions
+- **CI/CD and software engineering discipline** through versioned deployment definitions, tests, documentation, and architecture decisions
 - **PII-aware transformation design** by reducing exposure of raw cardholder fields while preserving analytical utility
 
 ## Core Databricks Concepts Used
@@ -67,7 +67,7 @@ This repo is intentionally broader than ETL code. It demonstrates:
 - **Unity Catalog** for centralized governance and access control
 - **Databricks Asset Bundles** for code-first deployment of jobs, clusters, and pipelines
 - **Databricks Workflows** for orchestration across Bronze, Silver, and Gold
-- **Auto Loader** in the Azure implementation for scalable incremental ingestion
+- **Auto Loader** for scalable incremental ingestion
 
 ## Stack
 
@@ -88,12 +88,11 @@ This repo is intentionally broader than ETL code. It demonstrates:
 
 **Cloud and infrastructure**
 
-- AWS: S3, IAM, Terraform
-- Azure: ADLS Gen2, Azure RBAC, Azure DevOps, Terraform
+- AWS: S3, IAM, Terraform, GitHub Actions
 
 **Engineering practices**
 
-- Scripted validation and deployment (Makefile)
+- CI/CD pipelines (GitHub Actions)
 - Infrastructure as Code
 - Data quality testing
 - Architecture Decision Records

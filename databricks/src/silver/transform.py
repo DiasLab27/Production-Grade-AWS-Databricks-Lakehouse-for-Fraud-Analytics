@@ -127,7 +127,9 @@ dlt.apply_changes(
     target="silver_transactions",
     source="silver_transactions_enriched_view",
     keys=["trans_num"],
-    sequence_by=F.col("transaction_ts"),
+    # The most recent file wins. The transaction time cannot order a correction,
+    # because a correction usually keeps the same transaction time.
+    sequence_by=F.struct("_source_file_ts", "transaction_ts"),
     stored_as_scd_type=1,
     column_list=[
         "trans_num",

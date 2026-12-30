@@ -186,7 +186,7 @@ Configure all DLT pipelines as **batch** (`continuous: false`).
 |---|---|
 | Continuous DLT (triggered mode) | Higher cost; not justified by daily batch SLA |
 | Structured Streaming (manual) | Loses DLT observability and expectations |
-| Auto Loader continuous | Valid future state – noted as a future enhancement |
+| Auto Loader continuous | Not needed for one file a day. Auto Loader itself is used, in triggered mode (ADR-011) |
 
 ### Consequences
 - Clusters spin up only during the scheduled run window (~02:00–04:00 UTC)
@@ -251,10 +251,111 @@ The source CSV contains multiple high-risk PII fields: `first`, `last`, `street`
 Apply a **PII reduction** pattern in Silver:
 1. Drop `first`, `last`, `street`, `zip` – replaced by `cardholder_name = first + last`
 2. Drop `dob` – replaced by `age_years = floor(days_since_dob / 365.25)`
-3. Retain `cc_num` as the cardholder key but apply a **Unity Catalog column mask** (`************XXXX`)
+3. Retain `cc_num` as the cardholder key in Silver but apply a **Unity Catalog column mask** (`************XXXX`)
 4. Apply a column mask on `cardholder_name` for non-analyst roles
 
 ### Consequences
 - Gold tables contain no raw PII (no exact name, address, DOB, or full PAN)
 - Analysts can query Silver with masked identifiers
 - GDPR / CCPA right-to-erasure executed by deleting rows matching `cc_num` in Silver and re-triggering Gold
+
+---
+
+## ADR-011 – Auto Loader for Bronze
+
+**Date**: 2026-12-30  
+**Status**: Accepted
+
+### Context
+Bronze was rebuilt at each run with `spark.read`, while Silver follows it as a stream.
+A table that is rewritten cannot be a streaming source for another pipeline.
+
+### Decision
+Load Bronze with **Auto Loader** into append-only streaming tables. The runs stay triggered
+once a day: ADR-007 still applies.
+
+### Alternatives Considered
+| Alternative | Rejected Reason |
+|---|---|
+| Silver in batch | Reads all the history at each run |
+| Ignore the rewritten rows in Silver | New transactions could be lost silently |
+
+### Consequences
+- Each run handles the new files only
+- Unexpected columns go to `_rescued_data`
+- Tables of the earlier version must be dropped once, then fully refreshed
+
+---
+
+## ADR-012 – Card token in Gold
+
+**Date**: 2026-12-30  
+**Status**: Accepted
+
+### Context
+`cardholder_360` held the full card number, protected by a mask only. Gold has the widest access.
+
+### Decision
+Replace the card number with a **keyed hash** in the Gold pipeline. The key comes from the secret scope.
+
+### Alternatives Considered
+| Alternative | Rejected Reason |
+|---|---|
+| Mask only | The number is still stored, and one wrong grant reveals it |
+| Hash without a key | Card numbers are few enough to be tried one by one |
+| External token service | Stronger, but one more service to operate. Possible later |
+
+### Consequences
+- Gold holds no card number and no name
+- Indicators can still be joined by cardholder
+- The key must be saved: a new key gives new tokens
+- The pipeline identity must belong to `data-engineering`, otherwise it reads masked numbers
+
+---
+
+## ADR-013 – The most recent file wins
+
+**Date**: 2026-12-30  
+**Status**: Accepted
+
+### Context
+Two versions of a transaction were ordered by transaction time. A correction usually keeps
+the same time, so the result was not predictable.
+
+### Decision
+Order the versions by **file modification time**, then by transaction time.
+
+### Alternatives Considered
+| Alternative | Rejected Reason |
+|---|---|
+| Load time | Identical for all files after a full refresh |
+| Version number in the source | Best option, but the source has none |
+
+### Consequences
+- A correction sent in a later file is always applied
+- An old file that is sent again counts as the most recent
+
+---
+
+## ADR-014 – GitHub Actions for delivery
+
+**Date**: 2026-12-30  
+**Status**: Accepted
+
+### Context
+Delivery relied on a person running the Makefile.
+
+### Decision
+Check every change with **GitHub Actions**, then deploy to Dev, Staging and Prod in that order,
+with an approval before Staging and Prod.
+
+### Alternatives Considered
+| Alternative | Rejected Reason |
+|---|---|
+| Makefile only | Nothing prevents an untested deployment |
+| AWS CodePipeline | The code is on GitHub, and it adds a service |
+
+### Consequences
+- Sign-in uses short-lived identities: no Databricks token in GitHub
+- Deployment stays off until `DEPLOY_ENABLED` is set
+- The Makefile stays available on a laptop

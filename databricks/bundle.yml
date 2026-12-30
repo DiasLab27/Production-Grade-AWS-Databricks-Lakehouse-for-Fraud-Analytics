@@ -8,6 +8,12 @@ variables:
   schema_prefix:
     description: Schema prefix for medallion layers
     default: main
+  secret_scope:
+    description: Secret scope that holds card-token-key
+    default: lakehouse-scope
+  s3_bronze_source_path:
+    description: S3 folder where the daily CSV files arrive
+    default: s3://lakehouse-bronze-${bundle.target}/raw/credit_card_transactions/
 
 targets:
   dev:
@@ -30,6 +36,11 @@ targets:
     mode: production
     workspace:
       host: https://dbc-prod.cloud.databricks.com
+      # Folder of the deployment identity: nobody else can change the production code
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+    permissions:
+      - level: CAN_MANAGE
+        group_name: data-engineering
     variables:
       catalog_name: lakehouse_catalog
       schema_prefix: main

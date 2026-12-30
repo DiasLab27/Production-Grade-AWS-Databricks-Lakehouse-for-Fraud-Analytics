@@ -4,7 +4,7 @@
 
 End-to-end data flow from a **credit card transaction CSV** landing in **S3** through
 the Medallion layers to business-ready Gold tables in **Unity Catalog**, processed by
-**Delta Live Tables (batch spark.read.csv)**.
+**Auto Loader + Delta Live Tables**.
 
 ---
 
@@ -43,70 +43,37 @@ shopping_pos, travel
 
 ---
 
-## Layer 1 – Bronze (Raw Ingestion)
+## Layer 1 – Bronze (Auto Loader Ingestion)
 
 **Pipeline**: `bronze_pipeline` → `databricks/src/bronze/ingest.py`  
-**Target table**: `{catalog}.bronze_main.bronze_transactions`  
-**Mode**: Batch (`spark.read.csv` with explicit schema)  
+**Mode**: Streaming tables, started once a day (only new files are loaded)  
 **Partitioning**: `year`, `month`
 
 ```
-S3 Raw CSV Files  s3://lakehouse-bronze-{env}/raw/credit_card_transactions/
+S3  s3://lakehouse-bronze-{env}/raw/credit_card_transactions/
         │
-        ▼  spark.read.csv (explicit schema)
-┌─────────────────────────────────────────────┐
-│  raw_transactions  (DLT batch table)        │
-│                                              │
-│  Read options:                               │
-│    header     = true                         │
-│    mode       = PERMISSIVE                   │
-│    badRecordsPath = .../  _bad_records/      │
-│                                              │
-│  Added columns:                              │
-│    _ingest_ts   (TIMESTAMP – audit)          │
-│    _source_file (STRING – S3 file path)      │
-│    year / month (partition columns)          │
-│                                              │
-│  Dropped:                                    │
-│    "Unnamed: 0" (pandas row-index)           │
-└─────────────────────────────────────────────┘
+        ▼  Auto Loader (explicit schema, checkpoint managed by the pipeline)
+raw_transactions
+        + _ingest_ts, _source_file, _source_file_ts, _rescued_data, year, month
         │
-        ▼  DLT Expectations (circuit breakers)
-┌─────────────────────────────────────────────┐
-│  bronze_transactions  (managed Delta table) │
-│  Partitioned by: year, month                │
-│                                              │
-│  expect_or_drop: trans_num IS NOT NULL       │
-│  expect_or_drop: cc_num IS NOT NULL          │
-│  expect (warn):  amt >= 0                    │
-│  expect (warn):  is_fraud IN (0, 1)          │
-│  expect (warn):  gender IN ('M', 'F')        │
-│  expect (warn):  category in valid set (14)  │
-│                                              │
-│  Normalisation applied:                      │
-│    category  → LOWER + TRIM                  │
-│    state     → UPPER + TRIM                  │
-│    gender    → UPPER + TRIM                  │
-└─────────────────────────────────────────────┘
+        ├──▶  all blocking rules respected  ──▶  bronze_transactions
+        │                                        category lower, state and gender upper
         │
-        ▼  Rows where trans_num IS NULL OR cc_num IS NULL
-┌─────────────────────────────────────────────┐
-│  bronze_transactions_quarantine             │
-│  + _quarantine_reason = "missing_primary_key"│
-│  + _quarantine_ts                            │
-└─────────────────────────────────────────────┘
+        └──▶  at least one rule broken      ──▶  bronze_transactions_quarantine
+                                                 + _quarantine_reason (names of the rules)
 ```
 
 ### Data Quality rules (Bronze)
 
-| Expectation | Severity | Action |
+| Rule | Condition | Action |
 |---|---|---|
-| `trans_num IS NOT NULL` | Critical | Drop + quarantine |
-| `cc_num IS NOT NULL` | Critical | Drop + quarantine |
-| `amt >= 0` | Warning | Track in DLT event log |
-| `is_fraud IN (0, 1)` | Warning | Track in DLT event log |
-| `gender IN ('M', 'F')` | Warning | Track in DLT event log |
-| `category IN (14 valid values)` | Warning | Track in DLT event log |
+| `valid_trans_num` | `trans_num IS NOT NULL` | Drop + quarantine, blocks a release |
+| `valid_cc_num` | `cc_num IS NOT NULL` | Drop + quarantine, blocks a release |
+| `positive_amount` | `amt` present and above 0 | Drop + quarantine |
+| `valid_timestamp` | Transaction time can be read | Drop + quarantine |
+| `valid_is_fraud` | `is_fraud IN (0, 1)` | Counted in the event log |
+| `valid_gender` | `gender IN ('M', 'F')` | Counted in the event log |
+| `valid_category` | One of the 14 categories | Counted in the event log |
 
 ---
 
@@ -115,7 +82,7 @@ S3 Raw CSV Files  s3://lakehouse-bronze-{env}/raw/credit_card_transactions/
 **Pipeline**: `silver_pipeline` → `databricks/src/silver/transform.py`  
 **Target table**: `{catalog}.silver_main.silver_transactions`  
 **Partitioning**: `transaction_date`  
-**CDC strategy**: SCD Type 1 via `APPLY CHANGES` (latest record wins per `trans_num`)
+**CDC strategy**: SCD Type 1 via `APPLY CHANGES` (the most recent file wins per `trans_num`)
 
 ```
 bronze_transactions (streaming via Delta read)
@@ -161,7 +128,7 @@ bronze_transactions (streaming via Delta read)
 │  silver_transactions                        │
 │  Partitioned by: transaction_date           │
 │  Key: trans_num                             │
-│  Sequence: transaction_ts (latest wins)     │
+│  Sequence: file time, then transaction time │
 │                                             │
 │  Column mask applied at query time:         │
 │    cc_num          → ************XXXX (non-DE)
@@ -204,7 +171,7 @@ silver_transactions (all rows)
 
 ### Gold Table 2 – `cardholder_360`
 
-**Granularity**: per `cc_num`
+**Granularity**: per cardholder, identified by `card_token`
 
 ```
 silver_transactions (all rows)
@@ -212,7 +179,7 @@ silver_transactions (all rows)
         ▼  GROUP BY cc_num
 ┌──────────────────────────────────────┐
 │  cardholder_360                      │
-│  cc_num          (masked non-DE)     │
+│  card_token  (keyed hash of cc_num)  │
 │  total_transactions                  │
 │  total_spend_usd                     │
 │  avg_spend_usd                       │
@@ -273,7 +240,7 @@ silver_transactions (all rows)
 ```
 main_lakehouse_workflow (Databricks Job)
 │
-├── Task: run_bronze  ──▶  Bronze DLT Pipeline (spark.read.csv from S3)
+├── Task: run_bronze  ──▶  Bronze DLT Pipeline (Auto Loader, new S3 files only)
 │         (no dependency)
 │
 ├── Task: run_silver  ──▶  Silver DLT Pipeline (reads Bronze stream, SCD Type 1 on trans_num)
@@ -285,6 +252,7 @@ main_lakehouse_workflow (Databricks Job)
 
 **Schedule**: Daily at 02:00 UTC  
 **Max concurrent runs**: 1  
+**Retries**: 2 per layer, 5 minutes apart  
 **Failure alert**: `data-engineering-alerts@company.com`
 
 ---
@@ -293,11 +261,11 @@ main_lakehouse_workflow (Databricks Job)
 
 ```
 S3 s3://lakehouse-bronze-{env}/raw/credit_card_transactions/
-  └─▶ raw_transactions                    (Bronze batch view – 24 cols)
+  └─▶ raw_transactions                    (Auto Loader streaming table)
         └─▶ bronze_transactions            (Bronze managed table – DQ enforced, partitioned year/month)
-              └─▶ bronze_transactions_quarantine  (dead-letter – null trans_num or cc_num)
+              └─▶ bronze_transactions_quarantine  (rows that break a blocking rule)
               └─▶ silver_transactions             (SCD Type 1 on trans_num, PII reduced)
                     └─▶ daily_fraud_summary        (Gold – daily fraud KPIs by category/state)
-                    └─▶ cardholder_360             (Gold – per-PAN lifetime value + risk segment)
+                    └─▶ cardholder_360             (Gold – per-cardholder value + risk segment)
                     └─▶ merchant_performance       (Gold – per-merchant fraud rate + revenue)
 ```

@@ -1,56 +1,28 @@
 locals {
-  bucket_names = {
-    bronze    = "${var.bucket_prefix}-bronze-${var.environment}"
-    silver    = "${var.bucket_prefix}-silver-${var.environment}"
-    gold      = "${var.bucket_prefix}-gold-${var.environment}"
-    metastore = "${var.bucket_prefix}-metastore-${var.environment}"
-    workspace = "${var.bucket_prefix}-workspace-${var.environment}"
-  }
+  # Layers that hold tables. The workspace bucket is for Databricks itself.
+  layers  = toset(["bronze", "silver", "gold"])
+  buckets = toset(["bronze", "silver", "gold", "workspace"])
 }
 
-resource "aws_s3_bucket" "bronze" {
-  bucket = local.bucket_names.bronze
+resource "aws_s3_bucket" "this" {
+  for_each = local.buckets
+
+  bucket = "${var.bucket_prefix}-${each.key}-${var.environment}"
 }
 
-resource "aws_s3_bucket" "silver" {
-  bucket = local.bucket_names.silver
-}
+resource "aws_s3_bucket_versioning" "this" {
+  for_each = local.layers
 
-resource "aws_s3_bucket" "gold" {
-  bucket = local.bucket_names.gold
-}
-
-resource "aws_s3_bucket" "metastore" {
-  bucket = local.bucket_names.metastore
-}
-
-resource "aws_s3_bucket" "workspace" {
-  bucket = local.bucket_names.workspace
-}
-
-resource "aws_s3_bucket_versioning" "bronze" {
-  bucket = aws_s3_bucket.bronze.id
+  bucket = aws_s3_bucket.this[each.key].id
   versioning_configuration {
     status = "Enabled"
   }
 }
 
-resource "aws_s3_bucket_versioning" "silver" {
-  bucket = aws_s3_bucket.silver.id
-  versioning_configuration {
-    status = "Enabled"
-  }
-}
+resource "aws_s3_bucket_server_side_encryption_configuration" "this" {
+  for_each = local.buckets
 
-resource "aws_s3_bucket_versioning" "gold" {
-  bucket = aws_s3_bucket.gold.id
-  versioning_configuration {
-    status = "Enabled"
-  }
-}
-
-resource "aws_s3_bucket_server_side_encryption_configuration" "bronze" {
-  bucket = aws_s3_bucket.bronze.id
+  bucket = aws_s3_bucket.this[each.key].id
   rule {
     apply_server_side_encryption_by_default {
       sse_algorithm = "AES256"
@@ -58,55 +30,40 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "bronze" {
   }
 }
 
-resource "aws_s3_bucket_server_side_encryption_configuration" "silver" {
-  bucket = aws_s3_bucket.silver.id
-  rule {
-    apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"
-    }
-  }
-}
+resource "aws_s3_bucket_public_access_block" "this" {
+  for_each = local.buckets
 
-resource "aws_s3_bucket_server_side_encryption_configuration" "gold" {
-  bucket = aws_s3_bucket.gold.id
-  rule {
-    apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"
-    }
-  }
-}
-
-resource "aws_s3_bucket_server_side_encryption_configuration" "metastore" {
-  bucket = aws_s3_bucket.metastore.id
-  rule {
-    apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"
-    }
-  }
-}
-
-resource "aws_s3_bucket_public_access_block" "all" {
-  for_each = {
-    bronze    = aws_s3_bucket.bronze.id
-    silver    = aws_s3_bucket.silver.id
-    gold      = aws_s3_bucket.gold.id
-    metastore = aws_s3_bucket.metastore.id
-    workspace = aws_s3_bucket.workspace.id
-  }
-
-  bucket                  = each.value
+  bucket                  = aws_s3_bucket.this[each.key].id
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
   restrict_public_buckets = true
 }
 
+# Databricks stores workspace files in this bucket.
+data "databricks_aws_bucket_policy" "workspace" {
+  bucket = aws_s3_bucket.this["workspace"].bucket
+}
+
+resource "aws_s3_bucket_policy" "workspace" {
+  bucket = aws_s3_bucket.this["workspace"].id
+  policy = data.databricks_aws_bucket_policy.workspace.json
+
+  depends_on = [aws_s3_bucket_public_access_block.this]
+}
+
 resource "aws_s3_bucket_lifecycle_configuration" "bronze" {
-  bucket = aws_s3_bucket.bronze.id
+  bucket = aws_s3_bucket.this["bronze"].id
 
   rule {
     id     = "archive-old-raw-files"
     status = "Enabled"
+
+    # Raw files only. A Delta table with archived files cannot be read any more.
+    filter {
+      prefix = "raw/"
+    }
+
     transition {
       days          = 90
       storage_class = "STANDARD_IA"

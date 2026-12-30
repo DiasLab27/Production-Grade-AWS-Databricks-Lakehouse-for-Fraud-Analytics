@@ -19,11 +19,13 @@ resources:
 
       tasks:
         - task_key: run_bronze
-          description: "Ingest raw transactions from S3 into Bronze Delta table"
+          description: "Ingest raw transactions from S3 into Bronze Delta table with Auto Loader"
           pipeline_task:
             pipeline_id: ${resources.pipelines.bronze_pipeline.id}
           timeout_seconds: 3600
           retry_on_timeout: false
+          max_retries: 2
+          min_retry_interval_millis: 300000
 
         - task_key: run_silver
           description: "Clean and transform Bronze data into Silver Delta table"
@@ -33,6 +35,8 @@ resources:
             pipeline_id: ${resources.pipelines.silver_pipeline.id}
           timeout_seconds: 3600
           retry_on_timeout: false
+          max_retries: 2
+          min_retry_interval_millis: 300000
 
         - task_key: run_gold
           description: "Aggregate Silver data into Gold business-level summary tables"
@@ -42,6 +46,8 @@ resources:
             pipeline_id: ${resources.pipelines.gold_pipeline.id}
           timeout_seconds: 3600
           retry_on_timeout: false
+          max_retries: 2
+          min_retry_interval_millis: 300000
 
       tags:
         Project: lakehouse-platform

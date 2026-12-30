@@ -7,7 +7,6 @@ local mode (no Auto Loader / ADLS Gen2 connection needed).
 Run with: pytest tests/unit/test_bronze.py -v
 """
 import pytest
-from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import (
     DoubleType,
@@ -17,16 +16,6 @@ from pyspark.sql.types import (
     StructField,
     StructType,
 )
-
-
-@pytest.fixture(scope="session")
-def spark():
-    return (
-        SparkSession.builder.master("local[2]")
-        .appName("aws-bronze-unit-tests")
-        .config("spark.sql.shuffle.partitions", "2")
-        .getOrCreate()
-    )
 
 
 @pytest.fixture
@@ -185,20 +174,6 @@ class TestBronzeIngestionLogic:
         normalised = valid_transactions.withColumn("gender", F.upper(F.trim("gender")))
         for r in normalised.select("gender").collect():
             assert r.gender in ("M", "F")
-
-    def test_null_amount_filled_with_zero(self, spark, raw_schema):
-        data = [(
-            "2019-03-01 08:00:00", "1111222233334444",
-            "merch_Zero", "home",
-            None, "Eve", "Green", "F",
-            "5 River Ln", "Miami", "FL", "33101",
-            25.7617, -80.1918, 470_000, "Nurse",
-            "1993-07-22", "cccccccccccccccccccccccccccccccc",
-            1583049600, 25.77, -80.20, 0, None,
-        )]
-        df = spark.createDataFrame(data, schema=raw_schema)
-        filled = df.withColumn("amt", F.when(F.col("amt").isNull(), 0.0).otherwise(F.col("amt")))
-        assert filled.first().amt == 0.0
 
     def test_audit_columns_added(self, valid_transactions):
         result = (

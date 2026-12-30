@@ -1,110 +1,59 @@
 -- =============================================================================
--- Unity Catalog RBAC – Grants Script
--- Apply after unity_catalog_setup.sql.
--- Group names must match your AWS IAM groups or Databricks workspace groups.
+-- Access rights and column masks
+-- Run after the first pipeline run: the masks need the Silver table.
+-- Apply with: make governance-grants ENV=dev
+-- Group names must match your Databricks account groups.
+--
+-- The identity that runs the pipelines must be a member of data-engineering:
+-- during a refresh the masks are evaluated with its rights, and a masked card
+-- number would mix different cardholders in Gold.
 -- =============================================================================
 
-USE CATALOG lakehouse_catalog;
+-- Catalog
+GRANT USE CATALOG ON CATALOG ${catalog_name} TO `data-engineering`;
+GRANT USE CATALOG ON CATALOG ${catalog_name} TO `data-analysts`;
+GRANT USE CATALOG ON CATALOG ${catalog_name} TO `data-scientists`;
+GRANT USE CATALOG ON CATALOG ${catalog_name} TO `bi-team`;
+GRANT CREATE SCHEMA ON CATALOG ${catalog_name} TO `data-engineering`;
 
--- ---------------------------------------------------------------------------
--- Catalog-level grants
--- ---------------------------------------------------------------------------
-GRANT USE CATALOG ON CATALOG lakehouse_catalog TO `data-engineering`;
-GRANT USE CATALOG ON CATALOG lakehouse_catalog TO `data-analysts`;
-GRANT USE CATALOG ON CATALOG lakehouse_catalog TO `data-scientists`;
-GRANT USE CATALOG ON CATALOG lakehouse_catalog TO `bi-team`;
+-- Bronze: engineers only (raw personal and card data)
+GRANT USE SCHEMA, SELECT, MODIFY, CREATE TABLE ON SCHEMA ${catalog_name}.bronze_${schema_prefix} TO `data-engineering`;
 
-GRANT CREATE SCHEMA ON CATALOG lakehouse_catalog TO `data-engineering`;
+-- Silver
+GRANT USE SCHEMA, SELECT, MODIFY, CREATE TABLE, CREATE FUNCTION ON SCHEMA ${catalog_name}.silver_${schema_prefix} TO `data-engineering`;
+GRANT USE SCHEMA, SELECT ON SCHEMA ${catalog_name}.silver_${schema_prefix} TO `data-analysts`;
+GRANT USE SCHEMA, SELECT ON SCHEMA ${catalog_name}.silver_${schema_prefix} TO `data-scientists`;
 
--- ---------------------------------------------------------------------------
--- Bronze layer – DE only (raw PII, financial data)
--- ---------------------------------------------------------------------------
-GRANT USE SCHEMA ON SCHEMA bronze_main TO `data-engineering`;
-GRANT SELECT    ON SCHEMA bronze_main TO `data-engineering`;
-GRANT MODIFY    ON SCHEMA bronze_main TO `data-engineering`;
-GRANT CREATE TABLE ON SCHEMA bronze_main TO `data-engineering`;
+-- Gold: widest access, no card number and no name
+GRANT USE SCHEMA, SELECT, MODIFY, CREATE TABLE ON SCHEMA ${catalog_name}.gold_${schema_prefix} TO `data-engineering`;
+GRANT USE SCHEMA, SELECT ON SCHEMA ${catalog_name}.gold_${schema_prefix} TO `data-analysts`;
+GRANT USE SCHEMA, SELECT ON SCHEMA ${catalog_name}.gold_${schema_prefix} TO `data-scientists`;
+GRANT USE SCHEMA, SELECT ON SCHEMA ${catalog_name}.gold_${schema_prefix} TO `bi-team`;
 
--- ---------------------------------------------------------------------------
--- Silver layer
--- ---------------------------------------------------------------------------
-GRANT USE SCHEMA ON SCHEMA silver_main TO `data-engineering`;
-GRANT USE SCHEMA ON SCHEMA silver_main TO `data-analysts`;
-GRANT USE SCHEMA ON SCHEMA silver_main TO `data-scientists`;
+-- Audit: engineers, read only
+GRANT USE SCHEMA, SELECT ON SCHEMA ${catalog_name}.audit TO `data-engineering`;
 
-GRANT SELECT    ON SCHEMA silver_main TO `data-analysts`;
-GRANT SELECT    ON SCHEMA silver_main TO `data-scientists`;
-GRANT MODIFY    ON SCHEMA silver_main TO `data-engineering`;
-GRANT CREATE TABLE ON SCHEMA silver_main TO `data-engineering`;
+-- The external locations and their access rights are managed by Terraform.
 
--- ---------------------------------------------------------------------------
--- Gold layer – widest access (aggregated, no PII)
--- ---------------------------------------------------------------------------
-GRANT USE SCHEMA ON SCHEMA gold_main TO `data-engineering`;
-GRANT USE SCHEMA ON SCHEMA gold_main TO `data-analysts`;
-GRANT USE SCHEMA ON SCHEMA gold_main TO `data-scientists`;
-GRANT USE SCHEMA ON SCHEMA gold_main TO `bi-team`;
-
-GRANT SELECT    ON SCHEMA gold_main TO `data-analysts`;
-GRANT SELECT    ON SCHEMA gold_main TO `data-scientists`;
-GRANT SELECT    ON SCHEMA gold_main TO `bi-team`;
-GRANT MODIFY    ON SCHEMA gold_main TO `data-engineering`;
-GRANT CREATE TABLE ON SCHEMA gold_main TO `data-engineering`;
-
--- ---------------------------------------------------------------------------
--- Audit schema – DE read only
--- ---------------------------------------------------------------------------
-GRANT USE SCHEMA ON SCHEMA audit TO `data-engineering`;
-GRANT SELECT    ON SCHEMA audit TO `data-engineering`;
-
--- ---------------------------------------------------------------------------
--- External location access – allows DLT to read/write ADLS Gen2
--- ---------------------------------------------------------------------------
-GRANT READ FILES  ON EXTERNAL LOCATION bronze_adls_location TO `data-engineering`;
-GRANT WRITE FILES ON EXTERNAL LOCATION bronze_adls_location TO `data-engineering`;
-
--- ---------------------------------------------------------------------------
--- Column masking – cc_num (credit card number) masked for non-DE roles
--- PCI-DSS requires that PANs are masked when displayed to non-privileged users.
--- ---------------------------------------------------------------------------
-CREATE FUNCTION IF NOT EXISTS gold_main.mask_cc_num(cc_num STRING)
+-- Silver card number: last 4 digits for everyone except engineers
+CREATE OR REPLACE FUNCTION ${catalog_name}.silver_${schema_prefix}.mask_cc_num(cc_num STRING)
   RETURN CASE
-    WHEN is_member('data-engineering') THEN cc_num
+    WHEN is_account_group_member('data-engineering') THEN cc_num
     ELSE CONCAT('************', RIGHT(cc_num, 4))
   END;
 
-ALTER TABLE gold_main.cardholder_360
-  ALTER COLUMN cc_num SET MASK gold_main.mask_cc_num;
+ALTER STREAMING TABLE ${catalog_name}.silver_${schema_prefix}.silver_transactions
+  ALTER COLUMN cc_num SET MASK ${catalog_name}.silver_${schema_prefix}.mask_cc_num;
 
--- Also mask cc_num in Silver for non-DE users
-CREATE FUNCTION IF NOT EXISTS silver_main.mask_cc_num(cc_num STRING)
+-- Silver cardholder name: hidden except for engineers and data scientists
+CREATE OR REPLACE FUNCTION ${catalog_name}.silver_${schema_prefix}.mask_cardholder_name(cardholder_name STRING)
   RETURN CASE
-    WHEN is_member('data-engineering') THEN cc_num
-    ELSE CONCAT('************', RIGHT(cc_num, 4))
-  END;
-
-ALTER TABLE silver_main.silver_transactions
-  ALTER COLUMN cc_num SET MASK silver_main.mask_cc_num;
-
--- ---------------------------------------------------------------------------
--- Column masking – cardholder_name masked for non-DE roles (CCPA / GDPR)
--- ---------------------------------------------------------------------------
-CREATE FUNCTION IF NOT EXISTS silver_main.mask_cardholder_name(cardholder_name STRING)
-  RETURN CASE
-    WHEN is_member('data-engineering') OR is_member('data-scientists') THEN cardholder_name
+    WHEN is_account_group_member('data-engineering')
+      OR is_account_group_member('data-scientists') THEN cardholder_name
     ELSE '*** ***'
   END;
 
-ALTER TABLE silver_main.silver_transactions
-  ALTER COLUMN cardholder_name SET MASK silver_main.mask_cardholder_name;
+ALTER STREAMING TABLE ${catalog_name}.silver_${schema_prefix}.silver_transactions
+  ALTER COLUMN cardholder_name SET MASK ${catalog_name}.silver_${schema_prefix}.mask_cardholder_name;
 
--- ---------------------------------------------------------------------------
--- Row filter – US state-level data residency isolation
--- Non-DE/non-scientist roles only see transactions from their assigned states.
--- ---------------------------------------------------------------------------
--- CREATE ROW FILTER state_access_filter ON silver_main.silver_transactions
---   (state STRING)
---   RETURN is_member('data-engineering') OR is_member('data-scientists')
---       OR state IN (/* add allowed states for the team */);
-
--- ALTER TABLE silver_main.silver_transactions
---   SET ROW FILTER state_access_filter ON (state);
+-- Gold needs no mask: cardholder_360 holds a token instead of the card number.

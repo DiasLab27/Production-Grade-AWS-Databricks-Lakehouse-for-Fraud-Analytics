@@ -1,8 +1,34 @@
-variable "environment" { type = string }
-variable "catalog_name" { type = string }
-variable "metastore_bucket" { type = string }
-variable "metastore_role_arn" { type = string }
-variable "databricks_host" { type = string; sensitive = true }
-variable "workspace_id" { type = string; default = "" }
-variable "metastore_owner" { type = string; default = "data-engineering-admins" }
-variable "bronze_bucket" { type = string; default = "" }
+variable "environment" {
+  description = "Deployment environment"
+  type        = string
+}
+
+variable "catalog_name" {
+  description = "Catalog name"
+  type        = string
+}
+
+variable "schema_prefix" {
+  description = "Suffix of the layer schemas"
+  type        = string
+}
+
+variable "metastore_id" {
+  description = "Metastore of the region"
+  type        = string
+}
+
+variable "workspace_id" {
+  description = "Workspace attached to the metastore"
+  type        = string
+}
+
+variable "bucket_names" {
+  description = "Layer => bucket name"
+  type        = map(string)
+}
+
+variable "bucket_arns" {
+  description = "Layer => bucket ARN"
+  type        = map(string)
+}

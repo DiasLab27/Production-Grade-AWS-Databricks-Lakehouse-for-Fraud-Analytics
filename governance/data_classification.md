@@ -95,7 +95,7 @@ Silver transformation. Retained and derived columns:
 
 | Column | Classification | PII | Notes |
 |---|---|---|---|
-| `cc_num` | RESTRICTED | Yes | **Column mask applied** – non-DE sees `************XXXX` |
+| `card_token` | CONFIDENTIAL | Indirect | Keyed hash of the card number. The key is in the secret scope, never in the code |
 | `total_spend_usd` | CONFIDENTIAL | No | |
 | `fraud_count` | CONFIDENTIAL | No | |
 | `fraud_rate_pct` | CONFIDENTIAL | No | |
@@ -165,17 +165,13 @@ Auto Loader places fields that don't match the declared schema into `_rescued_da
 5. Log deletion in `audit.gdpr_erasure_log`
 
 ### Column Masking (Unity Catalog)
-```sql
--- Mask cc_num for non-DE roles (PCI-DSS PANs display rule)
-CREATE FUNCTION gold_main.mask_cc_num(cc_num STRING)
-  RETURN CASE
-    WHEN is_member('data-engineering') THEN cc_num
-    ELSE CONCAT('************', RIGHT(cc_num, 4))
-  END;
+Two masks protect Silver, `cc_num` and `cardholder_name`: see [grants.sql](grants.sql).
+Gold needs none, because it holds no card number and no name.
 
-ALTER TABLE gold_main.cardholder_360
-  ALTER COLUMN cc_num SET MASK gold_main.mask_cc_num;
-```
+### Card token
+- `card_token = SHA-256(key : card number)`. Same card, same token, so indicators stay comparable
+- Without the key, a hash of a card number can be guessed by trying every number. The pipeline stops if the key is missing or short
+- Only the pipeline identity and engineers can read the key. Changing it changes every token
 
 ---
 

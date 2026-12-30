@@ -66,6 +66,10 @@ _VALID_CATEGORIES = (
     "'shopping_net','shopping_pos','travel'"
 )
 
+# Delta keeps the lowest and highest values of these columns in the table log.
+# No personal data here, otherwise it would stay in the log after an erasure.
+STATS_COLUMNS = "trans_num,amt,category,state,_ingest_ts"
+
 
 # Blocking rules: a row that breaks one of them goes to quarantine, with the rule names.
 # Each expression must be true or false, never NULL.
@@ -92,6 +96,7 @@ WARNING_RULES = {
     comment="Raw credit card transactions ingested from S3 via Auto Loader – no transformations applied.",
     table_properties={
         "quality": "bronze",
+        "delta.dataSkippingStatsColumns": STATS_COLUMNS,
         "pipelines.autoOptimize.managed": "true",
         "delta.autoOptimize.optimizeWrite": "true",
         "delta.autoOptimize.autoCompact": "true",
@@ -120,6 +125,11 @@ def raw_transactions():
     )
 
 
+def new_raw_rows():
+    """Follow the raw table. An erasure deletes rows there, and must not stop the stream."""
+    return spark.readStream.option("skipChangeCommits", "true").table("raw_transactions")
+
+
 # ---------------------------------------------------------------------------
 # Step 2 – Validated Bronze table (DLT Expectations = Data Quality gate)
 # ---------------------------------------------------------------------------
@@ -130,6 +140,7 @@ def raw_transactions():
     partition_cols=["year", "month"],
     table_properties={
         "quality": "bronze",
+        "delta.dataSkippingStatsColumns": STATS_COLUMNS,
         "pipelines.autoOptimize.managed": "true",
         "delta.autoOptimize.optimizeWrite": "true",
         "delta.autoOptimize.autoCompact": "true",
@@ -139,7 +150,7 @@ def raw_transactions():
 @dlt.expect_all(WARNING_RULES)
 def bronze_transactions():
     return (
-        dlt.read_stream("raw_transactions")
+        new_raw_rows()
         .withColumn("category", F.lower(F.trim(F.col("category"))))
         .withColumn("state",    F.upper(F.trim(F.col("state"))))
         .withColumn("gender",   F.upper(F.trim(F.col("gender"))))
@@ -154,14 +165,14 @@ def bronze_transactions():
     name="bronze_transactions_quarantine",
     comment="Records that break at least one blocking rule, stored with the rule names "
     "for manual review or reprocessing.",
-    table_properties={"quality": "quarantine"},
+    table_properties={"quality": "quarantine", "delta.dataSkippingStatsColumns": STATS_COLUMNS},
 )
 def bronze_transactions_quarantine():
     broken_rules = [
         F.when(~F.expr(rule), F.lit(name)) for name, rule in BLOCKING_RULES.items()
     ]
     return (
-        dlt.read_stream("raw_transactions")
+        new_raw_rows()
         .withColumn("_quarantine_reason", F.concat_ws(", ", *broken_rules))
         .where("_quarantine_reason <> ''")
         .withColumn("_quarantine_ts", F.current_timestamp())

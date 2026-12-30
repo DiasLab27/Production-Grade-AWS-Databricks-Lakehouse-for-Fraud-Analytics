@@ -34,8 +34,11 @@ class FakeDlt(ModuleType):
         self.functions = {}
         self.expectations = {}
         self.flows = []
+        self.properties = {}
 
-    def table(self, name, **_):
+    def table(self, name, **options):
+        self.properties[name] = options.get("table_properties", {})
+
         def register(func):
             self.functions[name] = func
             self.expectations[name] = getattr(func, "_expectations", {})
@@ -64,8 +67,8 @@ class FakeDlt(ModuleType):
     def expect_or_drop(self, name, rule):
         return self.expect_all({name: rule}, "drop")
 
-    def create_streaming_table(self, **_):
-        pass
+    def create_streaming_table(self, name, table_properties, **_):
+        self.properties[name] = table_properties
 
     def apply_changes(self, **options):
         self.flows.append(options)
@@ -82,6 +85,21 @@ class FakeDlt(ModuleType):
             if action == "drop":
                 df = df.where(rule)
         return df
+
+
+class FakeReader:
+    """Stand-in for spark.readStream: serves input tables and records the options per table."""
+
+    def __init__(self, tables, reads, options=None):
+        self.tables, self.reads, self.options = tables, reads, options or {}
+
+    def option(self, key, value):
+        return FakeReader(self.tables, self.reads, {**self.options, key: value})
+
+    def table(self, name):
+        name = name.split(".")[-1]
+        self.reads[name] = self.options
+        return self.tables[name]
 
 
 @pytest.fixture
@@ -101,7 +119,12 @@ def load_pipeline(spark, monkeypatch):
             raise KeyError(key)
 
         path = SRC / relative_path
-        namespace = {"spark": SimpleNamespace(conf=SimpleNamespace(get=get)), "__name__": path.stem}
+        fake.stream_reads = {}
+        fake_spark = SimpleNamespace(
+            conf=SimpleNamespace(get=get),
+            readStream=FakeReader(fake.tables, fake.stream_reads),
+        )
+        namespace = {"spark": fake_spark, "__name__": path.stem}
         exec(compile(path.read_text(), str(path), "exec"), namespace)  # noqa: S102
         fake.namespace = namespace
         return fake

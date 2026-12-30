@@ -95,6 +95,15 @@ governance-setup:  ## Apply Unity Catalog setup SQL (requires Databricks CLI con
 governance-grants:  ## Apply RBAC grants SQL
 	python scripts/apply_sql.py governance/grants.sql --catalog $(CATALOG) --prefix $(PREFIX)
 
+erasure-check:  ## Count the rows of one cardholder and list the source files (REQUEST=REQ-1)
+	python scripts/erase_cardholder.py --catalog $(CATALOG) --prefix $(PREFIX) --request-id $(REQUEST)
+
+erasure-run:  ## Delete one cardholder from Bronze and Silver (REQUEST=REQ-1)
+	python scripts/erase_cardholder.py --catalog $(CATALOG) --prefix $(PREFIX) --request-id $(REQUEST) --execute
+
+erasure-verify:  ## Check that nothing is left after the Gold refresh (REQUEST=REQ-1)
+	python scripts/erase_cardholder.py --catalog $(CATALOG) --prefix $(PREFIX) --request-id $(REQUEST) --verify
+
 # ---------------------------------------------------------------------------
 # Clean
 # ---------------------------------------------------------------------------

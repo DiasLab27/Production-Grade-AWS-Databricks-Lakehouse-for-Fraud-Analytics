@@ -158,11 +158,8 @@ Auto Loader places fields that don't match the declared schema into `_rescued_da
 | Gold tables | Indefinite | Aggregated – no raw PAN data |
 
 ### Right to Erasure (GDPR Article 17 / CCPA)
-1. Identify `cc_num` in `silver_main.silver_transactions`
-2. `DELETE FROM silver_main.silver_transactions WHERE cc_num = '<num>'`
-3. Delete source CSV partitions from S3: `aws s3 rm ...`
-4. Trigger full Gold pipeline refresh
-5. Log deletion in `audit.gdpr_erasure_log`
+Covers the source files, the three Bronze tables, Silver and Gold: see [the procedure](erasure_procedure.md).
+Each step is logged in `audit.erasure_log`, without any personal data.
 
 ### Column Masking (Unity Catalog)
 Two masks protect Silver, `cc_num` and `cardholder_name`: see [grants.sql](grants.sql).

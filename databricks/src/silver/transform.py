@@ -31,7 +31,8 @@ BRONZE_SCHEMA = spark.conf.get("bronze_schema", "bronze_main")
     comment="Streaming view over the Bronze table for incremental processing.",
 )
 def bronze_transactions_view():
-    return spark.readStream.format("delta").table(
+    # An erasure deletes rows in Bronze. Without this option, the next run would fail.
+    return spark.readStream.option("skipChangeCommits", "true").table(
         f"{CATALOG}.{BRONZE_SCHEMA}.bronze_transactions"
     )
 
@@ -111,6 +112,8 @@ dlt.create_streaming_table(
     partition_cols=["transaction_date"],
     table_properties={
         "quality": "silver",
+        # Lowest and highest values are kept in the table log: no personal data in this list.
+        "delta.dataSkippingStatsColumns": "trans_num,transaction_ts,amount_usd,category,state",
         "pipelines.autoOptimize.managed": "true",
         "delta.autoOptimize.optimizeWrite": "true",
         "delta.autoOptimize.autoCompact": "true",

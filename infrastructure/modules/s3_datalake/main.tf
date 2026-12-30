@@ -52,25 +52,44 @@ resource "aws_s3_bucket_policy" "workspace" {
   depends_on = [aws_s3_bucket_public_access_block.this]
 }
 
-resource "aws_s3_bucket_lifecycle_configuration" "bronze" {
-  bucket = aws_s3_bucket.this["bronze"].id
+# Versioning keeps every deleted file. Without this rule, erased personal data would stay forever.
+resource "aws_s3_bucket_lifecycle_configuration" "this" {
+  for_each = local.layers
+
+  bucket = aws_s3_bucket.this[each.key].id
 
   rule {
-    id     = "archive-old-raw-files"
+    id     = "remove-old-versions"
     status = "Enabled"
+    filter {}
 
-    # Raw files only. A Delta table with archived files cannot be read any more.
-    filter {
-      prefix = "raw/"
+    noncurrent_version_expiration {
+      noncurrent_days = 14
     }
+    expiration {
+      expired_object_delete_marker = true
+    }
+  }
 
-    transition {
-      days          = 90
-      storage_class = "STANDARD_IA"
-    }
-    transition {
-      days          = 365
-      storage_class = "GLACIER"
+  dynamic "rule" {
+    for_each = each.key == "bronze" ? [1] : []
+    content {
+      id     = "archive-old-raw-files"
+      status = "Enabled"
+
+      # Raw files only. A Delta table with archived files cannot be read any more.
+      filter {
+        prefix = "raw/"
+      }
+
+      transition {
+        days          = 90
+        storage_class = "STANDARD_IA"
+      }
+      transition {
+        days          = 365
+        storage_class = "GLACIER"
+      }
     }
   }
 }

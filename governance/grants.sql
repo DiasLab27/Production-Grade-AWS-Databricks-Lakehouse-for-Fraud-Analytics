@@ -30,8 +30,9 @@ GRANT USE SCHEMA, SELECT ON SCHEMA ${catalog_name}.gold_${schema_prefix} TO `dat
 GRANT USE SCHEMA, SELECT ON SCHEMA ${catalog_name}.gold_${schema_prefix} TO `data-scientists`;
 GRANT USE SCHEMA, SELECT ON SCHEMA ${catalog_name}.gold_${schema_prefix} TO `bi-team`;
 
--- Audit: engineers, read only
+-- Audit: engineers read everything, and write only the erasure log
 GRANT USE SCHEMA, SELECT ON SCHEMA ${catalog_name}.audit TO `data-engineering`;
+GRANT MODIFY ON TABLE ${catalog_name}.audit.erasure_log TO `data-engineering`;
 
 -- The external locations and their access rights are managed by Terraform.
 
